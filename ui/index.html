@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'">
+<meta name="color-scheme" content="light">
+<title>Keys · 本地密码库</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<div class="boot" id="boot">加载中…</div>
+
+<section class="app" id="app" hidden>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#2f5d4a" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="7.5" cy="12" r="4.5"></circle>
+          <path d="M12 12h9.5"></path>
+          <path d="M17.5 12v3.2"></path>
+          <path d="M20.5 12v2.4"></path>
+        </svg>
+      </span>
+      <div>
+        <h1>Keys</h1>
+        <p>本地密码库</p>
+      </div>
+    </div>
+    <div class="filebox">
+      <span class="save-state" id="saveState"></span>
+      <button class="file-chip" id="fileChip" type="button" title="在文件夹中显示数据文件">keys-data.json</button>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <label class="search">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round">
+        <circle cx="11" cy="11" r="7"></circle>
+        <path d="m20 20-3.5-3.5"></path>
+      </svg>
+      <input id="searchInput" placeholder="搜索名称 / 账号 / 网址" spellcheck="false" autocomplete="off">
+    </label>
+    <button class="btn-primary" id="btnNew" type="button">＋ 新增</button>
+  </div>
+
+  <div class="subbar">
+    <span class="count" id="countText"></span>
+    <div class="subbar-actions">
+      <button class="mini-btn" id="btnFolder" type="button">打开数据文件夹</button>
+      <button class="mini-btn" id="btnImport" type="button">导入备份</button>
+      <button class="mini-btn" id="btnExport" type="button">导出备份</button>
+    </div>
+  </div>
+
+  <div class="notice error" id="loadError" hidden></div>
+
+  <div class="empty" id="emptyBox" hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="4" y="10" width="16" height="10" rx="2.5"></rect>
+      <path d="M8 10V7a4 4 0 0 1 8 0v3"></path>
+    </svg>
+    <p id="emptyText">还没有任何记录</p>
+    <button class="mini-btn" id="btnEmptyNew" type="button">创建第一条记录</button>
+  </div>
+
+  <ul class="entry-list" id="entryList"></ul>
+</section>
+
+<template id="entryTpl">
+  <li class="entry">
+    <div class="entry-main">
+      <div class="entry-title">
+        <a class="entry-link" target="_blank" rel="noreferrer" hidden></a>
+        <span class="entry-name"></span>
+      </div>
+      <div class="entry-sub">
+        <span class="entry-user"></span>
+        <span class="dot" hidden>·</span>
+        <span class="entry-host"></span>
+      </div>
+      <div class="entry-pass">
+        <code class="pass-text"></code>
+        <button type="button" class="link-btn act-reveal">显示</button>
+        <button type="button" class="link-btn act-copy-user">复制账号</button>
+        <button type="button" class="link-btn act-copy-pass">复制密码</button>
+      </div>
+    </div>
+    <div class="entry-actions">
+      <button type="button" class="mini-btn act-edit">编辑</button>
+      <button type="button" class="mini-btn danger act-del">删除</button>
+    </div>
+  </li>
+</template>
+
+<div class="overlay" id="modalOverlay" hidden>
+  <div class="modal" role="dialog" aria-modal="true">
+    <h3 id="formHeading">新增记录</h3>
+    <form id="entryForm">
+      <label class="field">
+        <span>名称 *</span>
+        <input id="fTitle" maxlength="120" placeholder="例如 Google 邮箱、GitHub" autocomplete="off">
+      </label>
+      <label class="field">
+        <span>账号</span>
+        <input id="fUsername" placeholder="用户名 / 邮箱 / 手机号" autocomplete="off">
+      </label>
+      <label class="field">
+        <span>密码 *</span>
+        <div class="pass-wrap">
+          <input id="fPassword" type="password" placeholder="要保存的密码" autocomplete="off" spellcheck="false">
+          <button type="button" class="pass-toggle" id="btnEye">显示</button>
+        </div>
+      </label>
+      <label class="field">
+        <span>网址</span>
+        <input id="fUrl" placeholder="例如 mail.google.com（可省略 https://）" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="field">
+        <span>备注</span>
+        <textarea id="fNotes" rows="2" placeholder="安全问题、备用码等（选填）"></textarea>
+      </label>
+      <p class="form-error" id="formError" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="mini-btn" id="btnCancel">取消</button>
+        <button type="submit" class="btn-primary" id="btnSave">保存</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="overlay" id="confirmOverlay" hidden>
+  <div class="modal confirm" role="dialog" aria-modal="true">
+    <h3 id="confirmTitle">确认</h3>
+    <p id="confirmText"></p>
+    <div class="modal-actions">
+      <button type="button" class="mini-btn" id="btnConfirmCancel">取消</button>
+      <button type="button" class="mini-btn danger-solid" id="btnConfirmOk">确认</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,4 +1,5 @@
 node_modules/
-web/node_modules/
-web/dist/
-data/
+dist/
+Keys.exe
+keys-data.json
+keys-backup-*.json
