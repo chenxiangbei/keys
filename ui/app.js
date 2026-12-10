@@ -48,10 +48,20 @@
   const changePinError = document.getElementById('changePinError');
   const btnChangePin = document.getElementById('btnChangePin');
   const securityNote = document.getElementById('securityNote');
+  const autoExitSelect = document.getElementById('autoExitSelect');
+  const captureSwitch = document.getElementById('captureSwitch');
   const dataPath = document.getElementById('dataPath');
   const btnFolder = document.getElementById('btnFolder');
   const btnImport = document.getElementById('btnImport');
   const btnExport = document.getElementById('btnExport');
+
+  const onboardOverlay = document.getElementById('onboardOverlay');
+  const onboardModes = Array.prototype.slice.call(document.querySelectorAll('.onboard-mode'));
+  const onboardPinBox = document.getElementById('onboardPinBox');
+  const onboardPin1 = document.getElementById('onboardPin1');
+  const onboardPin2 = document.getElementById('onboardPin2');
+  const onboardError = document.getElementById('onboardError');
+  const btnOnboardStart = document.getElementById('btnOnboardStart');
 
   const importPinOverlay = document.getElementById('importPinOverlay');
   const importPinText = document.getElementById('importPinText');
@@ -60,10 +70,19 @@
   const btnImportPinCancel = document.getElementById('btnImportPinCancel');
   const btnImportPinOk = document.getElementById('btnImportPinOk');
 
+  const importOverlay = document.getElementById('importOverlay');
+  const importText = document.getElementById('importText');
+  const btnImportCancel = document.getElementById('btnImportCancel');
+  const btnImportReplace = document.getElementById('btnImportReplace');
+  const btnImportMerge = document.getElementById('btnImportMerge');
+
   const modalOverlay = document.getElementById('modalOverlay');
   const formHeading = document.getElementById('formHeading');
+  const btnDeleteEntry = document.getElementById('btnDeleteEntry');
   const entryForm = document.getElementById('entryForm');
   const fTitle = document.getElementById('fTitle');
+  const fGroup = document.getElementById('fGroup');
+  const groupList = document.getElementById('groupList');
   const fUsername = document.getElementById('fUsername');
   const fPassword = document.getElementById('fPassword');
   const fUrl = document.getElementById('fUrl');
@@ -85,6 +104,7 @@
   let vaultMode = 'convenience';
   let filePath = '';
   let revealed = new Set();
+  let collapsedGroups = new Set();
   let searchTerm = '';
   let editingId = null;
   let confirmAction = null;
@@ -100,7 +120,13 @@
   let lockUntil = 0;
 
   let settingsTarget = 'convenience';
+
+  let appConfig = { autoExitMinutes: 5, onboarded: false, allowCapture: false };
+  let onboardMode = '';
+
   let pendingImportText = null;
+  let pendingImportName = '';
+  let pendingImport = null;
 
   // ---------- 工具 ----------
   function toStr(v) { return v == null ? '' : String(v); }
@@ -117,10 +143,6 @@
     return /^https?:\/\//i.test(url) ? url : 'https://' + url;
   }
 
-  function hostOf(url) {
-    try { return new URL(hrefOf(url)).host; } catch (e) { return url; }
-  }
-
   function baseName(p) {
     if (!p) return 'keys-data.json';
     return p.split(/[\\/]/).pop() || p;
@@ -131,6 +153,7 @@
     return {
       id: toStr(raw.id) || genId(),
       title: toStr(raw.title),
+      group: toStr(raw.group),
       username: toStr(raw.username),
       password: toStr(raw.password),
       url: toStr(raw.url),
@@ -211,18 +234,34 @@
     loadError.hidden = true;
   }
 
+  // ---------- 设置 ----------
+  function applyConfig(config) {
+    appConfig = {
+      autoExitMinutes: config ? Number(config.autoExitMinutes) : 5,
+      onboarded: Boolean(config && config.onboarded),
+      allowCapture: Boolean(config && config.allowCapture)
+    };
+    if (autoExitSelect) autoExitSelect.value = String(appConfig.autoExitMinutes);
+    updateCaptureSwitch();
+  }
+
+  function updateCaptureSwitch() {
+    if (captureSwitch) {
+      captureSwitch.setAttribute('aria-checked', appConfig.allowCapture ? 'true' : 'false');
+    }
+  }
+
   // ---------- 保存 ----------
   function save() {
     if (!vault || loadFailed) return saveChain;
     saveChain = saveChain.then(async function () {
-      setSaveState('保存中…');
       vault.updatedAt = new Date().toISOString();
       try {
         const res = await window.keys.save(vault);
         if (!res || res.ok === false) {
           throw new Error(res && res.error ? res.error : '保存失败');
         }
-        setSaveState('已保存');
+        setSaveState('');
       } catch (err) {
         setSaveState('保存失败', true);
         toast('保存失败：' + (err && err.message ? err.message : '未知错误'));
@@ -244,64 +283,132 @@
     if (!q) return list;
     return list.filter(function (e) {
       return e.title.toLowerCase().indexOf(q) !== -1 ||
+             e.group.toLowerCase().indexOf(q) !== -1 ||
              e.username.toLowerCase().indexOf(q) !== -1 ||
              e.url.toLowerCase().indexOf(q) !== -1;
     });
+  }
+
+  function updateGroupDatalist() {
+    if (!vault || !groupList) return;
+    const names = Array.from(new Set(vault.entries.map(function (e) { return e.group; }).filter(Boolean)))
+      .sort(function (a, b) { return a.localeCompare(b, 'zh-Hans-CN'); });
+    groupList.textContent = '';
+    names.forEach(function (name) {
+      const opt = document.createElement('option');
+      opt.value = name;
+      groupList.appendChild(opt);
+    });
+  }
+
+  function buildEntryNode(entry) {
+    const node = entryTpl.content.firstElementChild.cloneNode(true);
+    node.dataset.id = entry.id;
+
+    const link = node.querySelector('.entry-link');
+    const name = node.querySelector('.entry-name');
+    if (entry.url) {
+      link.hidden = false;
+      link.href = hrefOf(entry.url);
+      link.textContent = entry.title || entry.url;
+      link.title = entry.url;
+    } else {
+      name.textContent = entry.title || '（未命名）';
+    }
+
+    node.querySelector('.entry-user').textContent = entry.username || '未填写账号';
+
+    const isRevealed = revealed.has(entry.id);
+    const passBtn = node.querySelector('.pass-text');
+    passBtn.textContent = isRevealed ? entry.password : '••••••••';
+    passBtn.classList.toggle('revealed', isRevealed);
+    passBtn.title = isRevealed ? '点击隐藏密码' : '点击显示密码';
+    passBtn.setAttribute('aria-label', isRevealed ? '隐藏密码' : '显示密码');
+
+    passBtn.addEventListener('click', function () {
+      if (revealed.has(entry.id)) revealed.delete(entry.id);
+      else revealed.add(entry.id);
+      render();
+    });
+    node.querySelector('.act-copy-user').addEventListener('click', function () {
+      copyValue(entry.username, '账号');
+    });
+    node.querySelector('.act-copy-pass').addEventListener('click', function () {
+      copyValue(entry.password, '密码');
+    });
+    node.querySelector('.act-edit').addEventListener('click', function () {
+      openForm(entry);
+    });
+
+    return node;
   }
 
   function render() {
     if (!vault) return;
     const list = visibleEntries();
     entryList.textContent = '';
+    updateGroupDatalist();
+
+    const searching = Boolean(searchTerm.trim());
+    const groups = new Map();
+    const ungrouped = [];
 
     list.forEach(function (entry) {
-      const node = entryTpl.content.firstElementChild.cloneNode(true);
-      node.dataset.id = entry.id;
-
-      const link = node.querySelector('.entry-link');
-      const name = node.querySelector('.entry-name');
-      if (entry.url) {
-        link.hidden = false;
-        link.href = hrefOf(entry.url);
-        link.textContent = entry.title || entry.url;
+      if (entry.group) {
+        if (!groups.has(entry.group)) groups.set(entry.group, []);
+        groups.get(entry.group).push(entry);
       } else {
-        name.textContent = entry.title || '（未命名）';
+        ungrouped.push(entry);
       }
+    });
 
-      node.querySelector('.entry-user').textContent = entry.username || '未填写账号';
-      if (entry.url) {
-        node.querySelector('.dot').hidden = false;
-        node.querySelector('.entry-host').textContent = hostOf(entry.url);
-      }
+    Array.from(groups.keys())
+      .sort(function (a, b) { return a.localeCompare(b, 'zh-Hans-CN'); })
+      .forEach(function (name) {
+        const items = groups.get(name);
+        const collapsed = !searching && collapsedGroups.has(name);
+        const groupLi = document.createElement('li');
+        groupLi.className = 'entry-group' + (collapsed ? ' collapsed' : '');
 
-      const isRevealed = revealed.has(entry.id);
-      node.querySelector('.pass-text').textContent = isRevealed ? entry.password : '••••••••';
-      node.querySelector('.act-reveal').textContent = isRevealed ? '隐藏' : '显示';
+        const head = document.createElement('button');
+        head.type = 'button';
+        head.className = 'group-head' + (collapsed ? ' collapsed' : '');
+        const label = document.createElement('span');
+        label.className = 'group-name';
+        label.textContent = name;
+        const count = document.createElement('span');
+        count.className = 'group-count';
+        count.textContent = String(items.length);
+        const chevron = document.createElement('span');
+        chevron.className = 'group-chevron';
+        chevron.textContent = '▾';
+        head.appendChild(label);
+        head.appendChild(count);
+        head.appendChild(chevron);
+        head.addEventListener('click', function () {
+          if (collapsedGroups.has(name)) collapsedGroups.delete(name);
+          else collapsedGroups.add(name);
+          render();
+        });
+        groupLi.appendChild(head);
 
-      node.querySelector('.act-reveal').addEventListener('click', function () {
-        if (revealed.has(entry.id)) revealed.delete(entry.id);
-        else revealed.add(entry.id);
-        render();
-      });
-      node.querySelector('.act-copy-user').addEventListener('click', function () {
-        copyValue(entry.username, '账号');
-      });
-      node.querySelector('.act-copy-pass').addEventListener('click', function () {
-        copyValue(entry.password, '密码');
-      });
-      node.querySelector('.act-edit').addEventListener('click', function () {
-        openForm(entry);
-      });
-      node.querySelector('.act-del').addEventListener('click', function () {
-        askDelete(entry);
+        if (!collapsed) {
+          const ul = document.createElement('ul');
+          ul.className = 'group-entries';
+          items.forEach(function (entry) {
+            ul.appendChild(buildEntryNode(entry));
+          });
+          groupLi.appendChild(ul);
+        }
+        entryList.appendChild(groupLi);
       });
 
-      entryList.appendChild(node);
+    ungrouped.forEach(function (entry) {
+      entryList.appendChild(buildEntryNode(entry));
     });
 
     emptyBox.hidden = list.length > 0;
     if (!list.length) {
-      const searching = Boolean(searchTerm.trim());
       emptyText.textContent = searching ? '没有匹配的记录' : '还没有任何记录';
       btnEmptyNew.hidden = searching;
     }
@@ -360,6 +467,7 @@
     editingId = entry ? entry.id : null;
     formHeading.textContent = entry ? '编辑记录' : '新增记录';
     fTitle.value = entry ? entry.title : '';
+    fGroup.value = entry ? entry.group : '';
     fUsername.value = entry ? entry.username : '';
     fPassword.value = entry ? entry.password : '';
     fUrl.value = entry ? entry.url : '';
@@ -367,12 +475,14 @@
     formError.hidden = true;
     fPassword.type = 'password';
     btnEye.textContent = '显示';
+    btnDeleteEntry.hidden = !entry;
     modalOverlay.hidden = false;
     fTitle.focus();
   }
 
   function closeForm() {
     modalOverlay.hidden = true;
+    btnDeleteEntry.hidden = true;
     editingId = null;
   }
 
@@ -396,6 +506,7 @@
       const entry = vault.entries.find(function (e) { return e.id === editingId; });
       if (entry) {
         entry.title = title;
+        entry.group = fGroup.value.trim();
         entry.username = fUsername.value.trim();
         entry.password = password;
         entry.url = fUrl.value.trim();
@@ -406,6 +517,7 @@
       vault.entries.push({
         id: genId(),
         title: title,
+        group: fGroup.value.trim(),
         username: fUsername.value.trim(),
         password: password,
         url: fUrl.value.trim(),
@@ -438,19 +550,26 @@
   });
 
   // ---------- 删除 / 确认 ----------
-  function askDelete(entry) {
+  function deleteEntry(entry) {
     askConfirm(
       '删除记录',
       '确定删除「' + (entry.title || '（未命名）') + '」吗？此操作不可撤销。',
       function () {
         vault.entries = vault.entries.filter(function (e) { return e.id !== entry.id; });
         revealed.delete(entry.id);
+        closeForm();
         render();
         save();
         toast('已删除');
       }
     );
   }
+
+  btnDeleteEntry.addEventListener('click', function () {
+    if (!vault || !editingId) return;
+    const entry = vault.entries.find(function (e) { return e.id === editingId; });
+    if (entry) deleteEntry(entry);
+  });
 
   function askConfirm(title, message, onOk) {
     confirmTitle.textContent = title;
@@ -572,11 +691,80 @@
     loadFailed = false;
     enableEditing();
     render();
-    setSaveState('已保存');
     lockScreen.hidden = true;
     appEl.hidden = false;
+    if (!appConfig.onboarded) {
+      appConfig.onboarded = true;
+      if (window.keys && window.keys.setConfig) window.keys.setConfig({ onboarded: true });
+    }
     renderSettings();
   }
+
+  // ---------- 首次引导 ----------
+  function showOnboardError(text) {
+    onboardError.textContent = text;
+    onboardError.hidden = false;
+  }
+
+  function showOnboarding() {
+    onboardMode = '';
+    onboardModes.forEach(function (card) { card.classList.remove('selected'); });
+    onboardPinBox.hidden = true;
+    onboardError.hidden = true;
+    onboardPin1.value = '';
+    onboardPin2.value = '';
+    btnOnboardStart.disabled = true;
+    appEl.hidden = true;
+    onboardOverlay.hidden = false;
+  }
+
+  async function finishOnboarding() {
+    if (!onboardMode) return;
+    if (onboardMode === 'encrypted') {
+      const p1 = onboardPin1.value;
+      const p2 = onboardPin2.value;
+      if (!PIN_RE.test(p1)) { showOnboardError('请输入 6 位数字密码'); return; }
+      if (p1 !== p2) { showOnboardError('两次输入的密码不一致'); return; }
+      if (!vault) { showOnboardError('数据尚未加载，无法启用加密'); return; }
+      btnOnboardStart.disabled = true;
+      try {
+        await save();
+        const res = await window.keys.enableEncryption(p1);
+        if (!res || !res.ok) {
+          showOnboardError((res && res.error) || '启用加密失败');
+          return;
+        }
+        vaultMode = 'encrypted';
+      } catch (err) {
+        showOnboardError('启用加密失败：' + (err && err.message ? err.message : '未知错误'));
+        return;
+      } finally {
+        btnOnboardStart.disabled = false;
+      }
+    }
+
+    try {
+      await window.keys.setConfig({ onboarded: true });
+    } catch (e) {}
+    appConfig.onboarded = true;
+    onboardOverlay.hidden = true;
+    appEl.hidden = false;
+    renderSettings();
+    toast(onboardMode === 'encrypted' ? '已启用加密模式' : '已进入便捷模式');
+  }
+
+  onboardModes.forEach(function (card) {
+    card.addEventListener('click', function () {
+      onboardMode = card.dataset.mode;
+      onboardModes.forEach(function (c) {
+        c.classList.toggle('selected', c === card);
+      });
+      onboardPinBox.hidden = onboardMode !== 'encrypted';
+      onboardError.hidden = true;
+      btnOnboardStart.disabled = false;
+    });
+  });
+  btnOnboardStart.addEventListener('click', finishOnboarding);
 
   // ---------- 设置 ----------
   function clearSettingsErrors() {
@@ -613,6 +801,8 @@
     [pinNew1, pinNew2, pinDisable, pinOld, pinChange1, pinChange2].forEach(function (input) {
       input.value = '';
     });
+    if (autoExitSelect) autoExitSelect.value = String(appConfig.autoExitMinutes);
+    updateCaptureSwitch();
     clearSettingsErrors();
     renderSettings();
     settingsOverlay.hidden = false;
@@ -707,6 +897,7 @@
   // ---------- 导入 / 导出 / 打开文件夹 ----------
   function openImportPin(text, name) {
     pendingImportText = text;
+    pendingImportName = name;
     importPinText.textContent = '「' + name + '」是加密备份，请输入它的 6 位密码。';
     importPinInput.value = '';
     importPinError.hidden = true;
@@ -739,20 +930,90 @@
         entries: res.data.entries,
         updatedAt: res.data.updatedAt
       });
-      vault = parsed;
-      loadFailed = false;
-      enableEditing();
-      render();
-      await save();
+      const name = pendingImportName;
       importPinOverlay.hidden = true;
       pendingImportText = null;
-      toast('已导入加密备份（' + parsed.entries.length + ' 条）');
+      openImportChoice(name, parsed);
     } catch (err) {
       importPinError.textContent = '导入失败：' + (err && err.message ? err.message : '未知错误');
       importPinError.hidden = false;
     } finally {
       btnImportPinOk.disabled = false;
     }
+  }
+
+  function openImportChoice(name, parsed) {
+    pendingImport = parsed;
+    pendingImportName = name;
+    const current = vault ? vault.entries.length : 0;
+    importText.textContent = '「' + name + '」包含 ' + parsed.entries.length +
+      ' 条记录，当前已有 ' + current +
+      ' 条。合并会更新同 ID 记录并跳过同名记录；替换会清空现有数据。';
+    importOverlay.hidden = false;
+  }
+
+  function closeImportChoice() {
+    importOverlay.hidden = true;
+    pendingImport = null;
+  }
+
+  function titleKey(title) {
+    return String(title || '').trim().toLowerCase();
+  }
+
+  function importReplace() {
+    if (!pendingImport) return;
+    const parsed = pendingImport;
+    closeImportChoice();
+    vault = parsed;
+    loadFailed = false;
+    enableEditing();
+    render();
+    save();
+    toast('已替换导入 ' + parsed.entries.length + ' 条记录');
+  }
+
+  function importMerge() {
+    if (!pendingImport) return;
+    const parsed = pendingImport;
+    closeImportChoice();
+    if (!vault) {
+      vault = parsed;
+      loadFailed = false;
+      enableEditing();
+      render();
+      save();
+      toast('已导入 ' + parsed.entries.length + ' 条记录');
+      return;
+    }
+
+    const titles = new Set(vault.entries.map(function (e) { return titleKey(e.title); }));
+    let added = 0;
+    let updated = 0;
+    let skipped = 0;
+
+    parsed.entries.forEach(function (imp) {
+      const existing = vault.entries.find(function (e) { return e.id === imp.id; });
+      if (existing) {
+        Object.assign(existing, imp);
+        updated += 1;
+        return;
+      }
+      const key = titleKey(imp.title);
+      if (titles.has(key)) {
+        skipped += 1;
+        return;
+      }
+      vault.entries.push(imp);
+      titles.add(key);
+      added += 1;
+    });
+
+    loadFailed = false;
+    enableEditing();
+    render();
+    save();
+    toast('合并完成：新增 ' + added + ' 条，更新 ' + updated + ' 条，跳过 ' + skipped + ' 条');
   }
 
   async function importVault() {
@@ -780,19 +1041,7 @@
       toast('导入失败：' + (err && err.message ? err.message : '文件格式不正确'));
       return;
     }
-    const current = vault ? vault.entries.length : 0;
-    askConfirm(
-      '导入数据文件',
-      '用「' + res.name + '」替换当前数据（当前 ' + current + ' 条，导入后 ' + parsed.entries.length + ' 条），继续吗？',
-      function () {
-        vault = parsed;
-        loadFailed = false;
-        enableEditing();
-        render();
-        save();
-        toast('导入成功');
-      }
-    );
+    openImportChoice(res.name, parsed);
   }
 
   async function exportVault() {
@@ -826,7 +1075,6 @@
       loadFailed = false;
       enableEditing();
       render();
-      setSaveState('已保存');
     } catch (err) {
       loadFailed = true;
       showLoadError('启动失败：' + (err && err.message ? err.message : '未知错误'));
@@ -843,6 +1091,10 @@
       disableEditing();
       return;
     }
+
+    let configRes = null;
+    try { configRes = await window.keys.getConfig(); } catch (err) { configRes = null; }
+    applyConfig(configRes && configRes.ok ? configRes.config : { autoExitMinutes: 5, onboarded: false });
 
     let status = null;
     try { status = await window.keys.status(); } catch (err) { status = null; }
@@ -877,7 +1129,19 @@
 
     await loadVault();
     bootEl.hidden = true;
+
+    if (!loadFailed && !appConfig.onboarded && vault && vault.entries.length === 0) {
+      showOnboarding();
+      return;
+    }
+
     appEl.hidden = false;
+    if (!appConfig.onboarded) {
+      appConfig.onboarded = true;
+      if (window.keys && window.keys.setConfig) {
+        window.keys.setConfig({ onboarded: true });
+      }
+    }
   }
 
   // ---------- 事件接线 ----------
@@ -903,6 +1167,38 @@
   btnDisable.addEventListener('click', disableEncryption);
   btnChangePin.addEventListener('click', changePin);
 
+  autoExitSelect.addEventListener('change', async function () {
+    const minutes = Number(autoExitSelect.value);
+    try {
+      const res = await window.keys.setConfig({ autoExitMinutes: minutes });
+      if (!res || !res.ok) throw new Error(res && res.error ? res.error : '保存失败');
+      appConfig.autoExitMinutes = res.config ? res.config.autoExitMinutes : minutes;
+      autoExitSelect.value = String(appConfig.autoExitMinutes);
+      toast(appConfig.autoExitMinutes
+        ? '已设置：闲置 ' + appConfig.autoExitMinutes + ' 分钟后自动退出'
+        : '已关闭自动退出');
+    } catch (err) {
+      autoExitSelect.value = String(appConfig.autoExitMinutes);
+      toast('设置保存失败：' + (err && err.message ? err.message : '未知错误'));
+    }
+  });
+
+  captureSwitch.addEventListener('click', async function () {
+    const next = !appConfig.allowCapture;
+    captureSwitch.disabled = true;
+    try {
+      const res = await window.keys.setConfig({ allowCapture: next });
+      if (!res || !res.ok) throw new Error(res && res.error ? res.error : '保存失败');
+      appConfig.allowCapture = Boolean(res.config && res.config.allowCapture);
+      updateCaptureSwitch();
+      toast(appConfig.allowCapture ? '已允许截屏和录屏' : '已禁止截屏和录屏');
+    } catch (err) {
+      toast('设置保存失败：' + (err && err.message ? err.message : '未知错误'));
+    } finally {
+      captureSwitch.disabled = false;
+    }
+  });
+
   btnImportPinCancel.addEventListener('click', closeImportPin);
   btnImportPinOk.addEventListener('click', submitImportPin);
   importPinOverlay.addEventListener('click', function (event) {
@@ -910,6 +1206,13 @@
   });
   importPinInput.addEventListener('keydown', function (event) {
     if (event.key === 'Enter') submitImportPin();
+  });
+
+  btnImportCancel.addEventListener('click', closeImportChoice);
+  btnImportReplace.addEventListener('click', importReplace);
+  btnImportMerge.addEventListener('click', importMerge);
+  importOverlay.addEventListener('click', function (event) {
+    if (event.target === importOverlay) closeImportChoice();
   });
 
   keypad.addEventListener('click', function (event) {
@@ -939,6 +1242,7 @@
     }
     if (event.key !== 'Escape') return;
     if (!confirmOverlay.hidden) closeConfirm();
+    else if (!importOverlay.hidden) closeImportChoice();
     else if (!importPinOverlay.hidden) closeImportPin();
     else if (!modalOverlay.hidden) closeForm();
     else if (!settingsOverlay.hidden) closeSettings();

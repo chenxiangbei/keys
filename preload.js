@@ -3,6 +3,8 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('keys', {
+  getConfig: () => ipcRenderer.invoke('config:get'),
+  setConfig: (patch) => ipcRenderer.invoke('config:set', patch),
   status: () => ipcRenderer.invoke('vault:status'),
   load: () => ipcRenderer.invoke('vault:load'),
   save: (vault) => ipcRenderer.invoke('vault:save', vault),

@@ -1,20 +1,27 @@
 'use strict'
 
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron')
+const { app, BrowserWindow, ipcMain, dialog, shell, powerMonitor } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const vaultCrypto = require('./vault-crypto')
 
 const DATA_FILE_NAME = 'keys-data.json'
+const CONFIG_FILE_NAME = 'keys-config.json'
 const PIN_RE = /^\d{6}$/
 const MAX_ATTEMPTS = 5
 const LOCK_MS = 30 * 1000
+const AUTO_EXIT_OPTIONS = [0, 1, 5, 10, 30]
+const DEFAULT_CONFIG = { autoExitMinutes: 5, onboarded: false, allowCapture: false }
 
 let dataDir = ''
 let dataFile = ''
+let configFile = ''
 let session = null
 let failedAttempts = 0
 let lockedUntil = 0
+let autoExitMinutes = DEFAULT_CONFIG.autoExitMinutes
+let allowCapture = DEFAULT_CONFIG.allowCapture
+let idleWatcher = null
 
 function isWritable(dir) {
   try {
@@ -57,6 +64,14 @@ function ensureDataFile() {
   }
 }
 
+function applyProtection(win) {
+  try {
+    win.setContentProtection(!allowCapture)
+  } catch (err) {
+    console.error('[keys] setContentProtection 失败:', err.message)
+  }
+}
+
 function readVaultFile() {
   ensureDataFile()
   const text = fs.readFileSync(dataFile, 'utf8')
@@ -72,10 +87,74 @@ function isEncrypted(data) {
   return Boolean(data) && data.mode === 'encrypted'
 }
 
+function normalizeAutoExit(value) {
+  const n = Number(value)
+  return AUTO_EXIT_OPTIONS.indexOf(n) !== -1 ? n : DEFAULT_CONFIG.autoExitMinutes
+}
+
+function ensureConfigFile() {
+  if (!fs.existsSync(configFile)) {
+    fs.writeFileSync(configFile, JSON.stringify(DEFAULT_CONFIG, null, 2) + '\n', 'utf8')
+  }
+}
+
+function readConfig() {
+  ensureConfigFile()
+  try {
+    const raw = JSON.parse(fs.readFileSync(configFile, 'utf8'))
+    return {
+      autoExitMinutes: normalizeAutoExit(raw.autoExitMinutes),
+      onboarded: Boolean(raw.onboarded),
+      allowCapture: Boolean(raw.allowCapture)
+    }
+  } catch {
+    return { ...DEFAULT_CONFIG }
+  }
+}
+
+function writeConfig(config) {
+  const next = {
+    autoExitMinutes: normalizeAutoExit(config.autoExitMinutes),
+    onboarded: Boolean(config.onboarded),
+    allowCapture: Boolean(config.allowCapture)
+  }
+  fs.writeFileSync(configFile, JSON.stringify(next, null, 2) + '\n', 'utf8')
+  return next
+}
+
+function rotateBackups() {
+  if (!fs.existsSync(dataFile)) return
+  try {
+    fs.rmSync(dataFile + '.bak3', { force: true })
+    if (fs.existsSync(dataFile + '.bak2')) fs.renameSync(dataFile + '.bak2', dataFile + '.bak3')
+    if (fs.existsSync(dataFile + '.bak1')) fs.renameSync(dataFile + '.bak1', dataFile + '.bak2')
+    fs.copyFileSync(dataFile, dataFile + '.bak1')
+  } catch (err) {
+    console.error('[keys] backup rotation failed:', err && err.message)
+  }
+}
+
+function clearBackups() {
+  for (let i = 1; i <= 3; i++) {
+    try { fs.rmSync(dataFile + '.bak' + i, { force: true }) } catch {}
+  }
+}
+
 function writeVaultFile(data) {
+  rotateBackups()
   const tmp = dataFile + '.tmp'
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8')
   fs.renameSync(tmp, dataFile)
+}
+
+function startIdleWatcher() {
+  if (idleWatcher) return
+  idleWatcher = setInterval(() => {
+    if (!autoExitMinutes) return
+    if (powerMonitor.getSystemIdleTime() >= autoExitMinutes * 60) {
+      app.quit()
+    }
+  }, 15000)
 }
 
 function registerFailedAttempt() {
@@ -112,13 +191,27 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      spellcheck: false
+      spellcheck: false,
+      devTools: !app.isPackaged
     }
+  })
+
+  try {
+    win.setContentProtection(!allowCapture)
+  } catch {}
+
+  win.webContents.on('before-input-event', (event, input) => {
+    if (!app.isPackaged || input.type !== 'keyDown') return
+    const key = String(input.key || '').toLowerCase()
+    const blocked = key === 'f12' ||
+      (input.control && input.shift && (key === 'i' || key === 'j' || key === 'c'))
+    if (blocked) event.preventDefault()
   })
 
   win.once('ready-to-show', () => {
     win.show()
   })
+  applyProtection(win)
   win.webContents.on('render-process-gone', (event, details) => {
     console.error('[keys] renderer gone:', JSON.stringify(details))
   })
@@ -245,6 +338,7 @@ function registerIpc() {
       const entries = Array.isArray(data.entries) ? data.entries : []
       const created = vaultCrypto.createEncrypted(entries, value)
       writeVaultFile(created.wrapper)
+      clearBackups()
       session = { key: created.key, salt: created.salt, iterations: created.iterations }
       failedAttempts = 0
       lockedUntil = 0
@@ -334,6 +428,38 @@ function registerIpc() {
     }
   })
 
+  ipcMain.handle('config:get', () => {
+    try {
+      return { ok: true, config: readConfig() }
+    } catch (err) {
+      return { ok: false, error: (err && err.message) || '读取设置失败' }
+    }
+  })
+
+  ipcMain.handle('config:set', (event, patch) => {
+    try {
+      const current = readConfig()
+      const input = patch && typeof patch === 'object' ? patch : {}
+      const next = {
+        autoExitMinutes: 'autoExitMinutes' in input
+          ? normalizeAutoExit(input.autoExitMinutes)
+          : current.autoExitMinutes,
+        onboarded: 'onboarded' in input ? Boolean(input.onboarded) : current.onboarded,
+        allowCapture: 'allowCapture' in input ? Boolean(input.allowCapture) : current.allowCapture
+      }
+      const config = writeConfig(next)
+      autoExitMinutes = config.autoExitMinutes
+      const captureChanged = config.allowCapture !== allowCapture
+      allowCapture = config.allowCapture
+      if (captureChanged) {
+        BrowserWindow.getAllWindows().forEach(applyProtection)
+      }
+      return { ok: true, config }
+    } catch (err) {
+      return { ok: false, error: (err && err.message) || '保存设置失败' }
+    }
+  })
+
   ipcMain.handle('vault:export', async () => {
     ensureDataFile()
     const d = new Date()
@@ -396,7 +522,13 @@ if (!singleLock) {
   app.whenReady().then(() => {
     dataDir = resolveDataDir()
     dataFile = path.join(dataDir, DATA_FILE_NAME)
+    configFile = path.join(dataDir, CONFIG_FILE_NAME)
     ensureDataFile()
+    ensureConfigFile()
+    const startupConfig = readConfig()
+    autoExitMinutes = startupConfig.autoExitMinutes
+    allowCapture = startupConfig.allowCapture
+    startIdleWatcher()
     registerIpc()
     createWindow()
 

@@ -4,4 +4,6 @@ dist-out/
 Keys.exe
 Keys-win64.zip
 keys-data.json
+keys-data.json.bak*
+keys-config.json
 keys-backup-*.json
