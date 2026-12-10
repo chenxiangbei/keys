@@ -3,9 +3,15 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('keys', {
+  status: () => ipcRenderer.invoke('vault:status'),
   load: () => ipcRenderer.invoke('vault:load'),
   save: (vault) => ipcRenderer.invoke('vault:save', vault),
-  exportVault: (text) => ipcRenderer.invoke('vault:export', text),
+  unlock: (pin) => ipcRenderer.invoke('vault:unlock', pin),
+  enableEncryption: (pin) => ipcRenderer.invoke('vault:enable-encryption', pin),
+  disableEncryption: (pin) => ipcRenderer.invoke('vault:disable-encryption', pin),
+  changePin: (oldPin, newPin) => ipcRenderer.invoke('vault:change-pin', oldPin, newPin),
+  decryptBackup: (text, pin) => ipcRenderer.invoke('vault:decrypt-backup', text, pin),
+  exportVault: () => ipcRenderer.invoke('vault:export'),
   importVault: () => ipcRenderer.invoke('vault:import'),
   showFile: () => ipcRenderer.invoke('vault:show')
 })

@@ -1,5 +1,7 @@
 node_modules/
 dist/
+dist-out/
 Keys.exe
+Keys-win64.zip
 keys-data.json
 keys-backup-*.json
